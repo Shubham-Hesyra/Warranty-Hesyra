@@ -142,8 +142,32 @@ function route(action, data) {
 // ----------------------------------------------------------------------------
 // 2. HANDLERS
 // ----------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
+// The demo crown (v2.10.0), for showing doctors how the warranty works. It is always "new": it can be registered
+// again and again, and checked in with the demo phone. Nothing about it is read from or written to the sheet, and the
+// page does not remember its card. The lab never issues DEM- numbers, so it cannot be a real crown.
+// ----------------------------------------------------------------------------
+var DEMO_ID = "DEM-1234";
+var DEMO_PHONE = "9999999999";
+
+function demoCrown(patientName) {
+  var today = Utilities.formatDate(new Date(), sheetTimeZone(), "yyyy-MM-dd");
+  var crown = {
+    crownId: DEMO_ID, warrantyId: "DEMO ONLY", dispatchStatus: "Delivered", dispatchDate: today, deliveryDate: today,
+    warrantyYears: 7, expiryDate: computeExpiryDate(today, 7), product: "Zirconia Crown", tier: "", materialFull: "Zirconia Crown",
+    tooth: "36", shade: "A2", clinic: "Demo Clinic", dentist: "Dr. Demo", caseRef: "DEMO", demo: true
+  };
+  if (patientName) {
+    crown.patient = patientName;
+    crown.maskedPhone = maskPhoneNumber(DEMO_PHONE);
+    crown.registeredAt = Utilities.formatDate(new Date(), sheetTimeZone(), "yyyy-MM-dd HH:mm:ss");
+  }
+  return crown;
+}
+
 function handleLookup(data) {
   var id = cleanId(data.id || data.caseId);
+  if (id === DEMO_ID) return { success: true, isRegistered: false, demo: true, crown: demoCrown() };
   if (!isValidCaseId(id)) {
     return fail(ERR.INVALID_INPUT, "Crown IDs look like W26-004817 or ZIR-4510. Please check the label on your box.");
   }
@@ -217,6 +241,8 @@ function handleRegister(data) {
   if (email && !isValidEmail(email)) return fail(ERR.INVALID_INPUT, "Please enter a valid email address, or leave it blank.");
   if (!consentAgreed) return fail(ERR.INVALID_INPUT, "You need to accept the Warranty Terms and Privacy Policy.");
 
+  if (id === DEMO_ID) return { success: true, demo: true, message: "Warranty activated (demo: nothing is saved).", crown: demoCrown(patientName) };
+
   return withLock(function () {
     var sheet = getMasterSheet();
     var match = findRowByCaseId(sheet, id);
@@ -266,6 +292,12 @@ function handleVerifyLogin(data) {
   var phone = cleanPhone(data.phone);
   if (!isValidCaseId(id)) return fail(ERR.INVALID_INPUT, "A valid Crown ID is required.");
   if (!isValidPhone(phone)) return fail(ERR.INVALID_INPUT, "Please enter the mobile number you registered with.");
+
+  // The demo checks in with the demo phone, and never locks
+  if (id === DEMO_ID) {
+    if (phonesMatch(phone, DEMO_PHONE)) return { success: true, verified: true, demo: true, crown: demoCrown("DEMO PATIENT") };
+    return { success: false, code: ERR.WRONG_PHONE, verified: false, error: "For the demo, use the phone number 99999 99999." };
+  }
 
   var cache = CacheService.getScriptCache();
   var failKey = "login_fail_" + id;

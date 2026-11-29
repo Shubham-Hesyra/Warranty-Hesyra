@@ -340,6 +340,7 @@
   // ==========================================================================
   function setPortalMode(mode) {
     const login = mode === 'login';
+    state.mode = mode;
     el.tabLogin.style.background = login ? '#052659' : 'transparent';
     el.tabLogin.style.color = login ? '#F2FAFF' : '#5483B3';
     el.tabRegister.style.background = login ? 'transparent' : '#052659';
@@ -417,6 +418,15 @@
       el.loginMasked.textContent = res.maskedPhone ? `Registered ${res.maskedPhone}` : '';
       hide(el.loginError);
       setHint('Crown found.', 'ok');
+      if (autoFocus) el.loginPhone.focus();
+      return;
+    }
+
+    // The demo crown can be registered or checked in: typing it on the check-in tab stays there
+    if (res.success && res.demo && state.mode === 'login') {
+      showMatch(res.crown);
+      el.loginMasked.textContent = 'Demo: 99999 99999';
+      hide(el.loginError);
       if (autoFocus) el.loginPhone.focus();
       return;
     }
@@ -664,7 +674,7 @@
 
   function openCard(crown) {
     state.currentCrown = crown;
-    saveSession(crown);
+    if (!crown.demo) saveSession(crown); // the demo card is never remembered: the next demo starts fresh
     renderCard(crown);
     showCardView();
   }

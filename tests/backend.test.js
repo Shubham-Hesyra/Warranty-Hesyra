@@ -388,3 +388,36 @@ test('if Cloudflare cannot be reached, the patient is let through (logged)', () 
   gas.net.answer = () => ({ code: 503, body: '' });
   assert.notEqual(gas.post({ action: 'verify_login', id: 'ZIR-4510', phone: '+91 98220 11111', botToken: 't' }).code, 'BOT_CHECK');
 });
+
+// ---------------------------------------------------------------- the demo crown (v2.10.0)
+test('the demo crown is always new, can be registered again and again, and writes nothing', () => {
+  const gas = setup();
+  const before = JSON.stringify(gas.sheet().rows());
+  for (let i = 0; i < 2; i++) {
+    const look = gas.get({ action: 'lookup', id: 'DEM-1234' });
+    assert.equal(look.success, true);
+    assert.equal(look.isRegistered, false);
+    assert.equal(look.crown.demo, true);
+    const res = register(gas, { id: 'DEM-1234', patientName: 'Asha Rao', phone: '98000 00000' });
+    assert.equal(res.success, true);
+    assert.equal(res.crown.patient, 'ASHA RAO');
+    assert.equal(res.crown.warrantyId, 'DEMO ONLY');
+    assert.equal(res.crown.demo, true);
+  }
+  assert.equal(JSON.stringify(gas.sheet().rows()), before);
+});
+
+test('the demo crown checks in with 99999 99999 and never locks', () => {
+  const gas = setup();
+  for (let i = 0; i < 8; i++) assert.equal(gas.post({ action: 'verify_login', id: 'DEM-1234', phone: '9000000000' }).code, 'WRONG_PHONE');
+  const res = gas.post({ action: 'verify_login', id: 'dem-1234', phone: '+91 99999 99999' });
+  assert.equal(res.success, true);
+  assert.equal(res.crown.patient, 'DEMO PATIENT');
+  assert.equal(res.crown.demo, true);
+});
+
+test('the bot check covers the demo too', () => {
+  const gas = setup();
+  gas.props.set('TURNSTILE_SECRET', 'secret-x');
+  assert.equal(register(gas, { id: 'DEM-1234' }).code, 'BOT_CHECK');
+});

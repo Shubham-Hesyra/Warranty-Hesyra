@@ -50,6 +50,12 @@ Crown IDs are short (`XXX-NNNN`). Someone who guesses the ID of a dispatched, st
 
 A crown can only be registered once column 3 (dispatch date) is filled. Setting status to `Dispatched`/`Delivered` with no date fills in today's date. Editing columns 2–4 recomputes the expiry. Empty ops fields show as "—" on the card, so nothing is ever made up.
 
+## Demo for doctors
+
+`DEM-1234` is a demo crown (v2.10.0). Register it (any name and phone) to show a new registration, or use
+**Patient Check-In** with `DEM-1234` and `99999 99999`. Its card reads "DEMO ONLY", nothing is written to the sheet, and
+the page does not remember it, so the next demo starts from the beginning.
+
 ## Deploying
 
 ### 1. Backend (Apps Script) — deploy this first

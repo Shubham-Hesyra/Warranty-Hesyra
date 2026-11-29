@@ -536,3 +536,22 @@ test('without a site key, nothing is loaded from Cloudflare and no token is sent
   expect(asked).toBe(false);
   expect(reg.botToken).toBe('');
 });
+
+// --------------------------------------------------------------- the demo crown (v2.10.0)
+test('the demo crown registers like a new one and is forgotten afterwards', async ({ page }) => {
+  await page.goto('/');
+  await typeId(page, 'DEM1234');
+  await expect(page.locator('#step2-section')).toBeVisible();
+  await registerAs(page, { name: 'Asha Rao', phone: '98000 00000' });
+  await expect(page.locator('#card-view-section')).toBeVisible();
+  await expect(page.locator('#card-view-section')).toContainText('DEMO ONLY');
+  await page.goto('/');
+  await expect(page.locator('#form-view-section')).toBeVisible();
+  await expect(page.locator('#card-view-section')).toBeHidden();
+  await page.click('#tab-login-btn');
+  await expect(page.locator('#login-form')).toContainText('DEM-1234');
+  await page.fill('#login-crown-id-input', 'DEM-1234');
+  await page.fill('#login-phone-input', '99999 99999');
+  await page.click('#login-submit-btn');
+  await expect(page.locator('#card-view-section')).toBeVisible();
+});
