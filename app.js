@@ -254,7 +254,7 @@
         try {
           if (widgets[where] !== undefined) window.turnstile.remove(widgets[where]);
           widgets[where] = window.turnstile.render(box, {
-            sitekey: key, action: where, execution: 'execute', appearance: 'interaction-only',
+            sitekey: key, action: where, execution: 'execute', appearance: 'interaction-only', theme: 'light',
             callback: finish, 'error-callback': () => finish(''), 'expired-callback': () => finish(''), 'timeout-callback': () => finish('')
           });
           window.turnstile.execute(box);
