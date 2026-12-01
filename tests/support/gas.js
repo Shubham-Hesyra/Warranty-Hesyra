@@ -140,7 +140,7 @@ function createGas() {
         remove: (k) => cache.delete(k)
       })
     },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (props.has(k) ? props.get(k) : null) }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (props.has(k) ? props.get(k) : null), setProperty: (k, v) => { props.set(k, String(v)); } }) },
     UrlFetchApp: {
       fetch: (url, options) => {
         fetches.push({ url, options });

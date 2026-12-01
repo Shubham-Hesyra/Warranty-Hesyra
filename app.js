@@ -268,10 +268,12 @@
     };
   })();
 
+  // v2.12.0: the hidden field people leave empty and bots fill (the backend refuses those)
+  const trapValue = (where) => { const el = document.getElementById(`hx-ref-${where}`); return el ? el.value : ''; };
   const api = {
     lookup: (id) => callApi('GET', { action: 'lookup', id }),
-    register: async (payload) => callApi('POST', Object.assign({ action: 'register', botToken: await botCheck.token('register'), botError: botCheck.error('register') }, payload)),
-    verifyLogin: async (id, phone) => callApi('POST', { action: 'verify_login', id, phone, botToken: await botCheck.token('login'), botError: botCheck.error('login') })
+    register: async (payload) => callApi('POST', Object.assign({ action: 'register', botToken: await botCheck.token('register'), botError: botCheck.error('register'), hx_ref: trapValue('register') }, payload)),
+    verifyLogin: async (id, phone) => callApi('POST', { action: 'verify_login', id, phone, botToken: await botCheck.token('login'), botError: botCheck.error('login'), hx_ref: trapValue('login') })
   };
 
   async function fetchJson(url, ms) {

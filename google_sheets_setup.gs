@@ -41,7 +41,7 @@
  * ============================================================================
  */
 
-var API_VERSION = "2.1.0";
+var API_VERSION = "2.2.0";
 var SHEET_NAME = "WarrantyMaster";
 var NUM_COLS = 24;
 var CONSENT_LABEL = "AGREED - v1.0 [T&C + Privacy Policy]";
@@ -120,12 +120,18 @@ function route(action, data) {
     if (action === "ping") {
       return jsonResponse({ success: true, status: "active", version: API_VERSION, botCheck: botCheckStatus() });
     }
-    if (action === "lookup") return jsonResponse(handleLookup(data));
+    if (action === "lookup") { watchBait_("lookup", data, false); return jsonResponse(handleLookup(data)); }
+    // The hidden field people leave empty and bots fill (v2.12.0): refused like the bot check, counted for Hesyra Ops
+    if ((action === "register" || action === "verify_login") && String((data && data.hx_ref) || "").trim()) {
+      noteTrap_(action);
+      return jsonResponse(fail(ERR.BOT_CHECK, "We could not confirm this is a person, not a bot. Please try again."));
+    }
     if ((action === "register" || action === "verify_login") && !passesBotCheck(data)) {
       return jsonResponse(fail(ERR.BOT_CHECK, "We could not confirm this is a person, not a bot. Please try again."));
     }
-    if (action === "register") return jsonResponse(handleRegister(data));
-    if (action === "verify_login") return jsonResponse(handleVerifyLogin(data));
+    if (action === "register") { var reg = handleRegister(data); watchBait_("register", data, !!(reg && reg.success)); return jsonResponse(reg); }
+    if (action === "verify_login") { watchBait_("check-in", data, false); return jsonResponse(handleVerifyLogin(data)); }
+    if (action === "set_marks") return jsonResponse(handleSetMarks(data));
     if (action === "ops_update" || action === "dispatch_update") {
       return jsonResponse(handleOpsUpdate(data));
     }
@@ -295,6 +301,57 @@ function botCheckStatus() {
   var out = { on: true };
   if (note) for (var k in note) out[k] = note[k];
   return out;
+}
+
+// ----------------------------------------------------------------------------
+// Honeypots (v2.12.0). Hesyra Ops tells this script which cards are bait ("set_marks", with the OPS_TOKEN): they are
+// kept in the script properties, never on the sheet. A bait card looked up, registered or checked in means a copy of
+// the data is out: Hesyra Ops is told at once (it emails the admin). The answer to the visitor stays the usual one.
+// ----------------------------------------------------------------------------
+function handleSetMarks(payload) {
+  var expected = PropertiesService.getScriptProperties().getProperty("OPS_TOKEN");
+  if (!expected || !safeEquals(String(payload.token || ""), expected)) return fail(ERR.UNAUTHORIZED, "Ops token missing or invalid.");
+  var ids = [].concat(payload.ids || []).map(cleanId).filter(isValidCaseId).slice(0, 20);
+  var url = String(payload.opsUrl || "");
+  if (!/^https?:\/\/\S+$/.test(url)) return fail(ERR.INVALID_INPUT, "opsUrl must be the Hesyra Ops address.");
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty("HONEY_IDS", ids.join(","));
+  props.setProperty("OPS_URL", url.replace(/\/$/, ""));
+  return { success: true, marks: ids.length };
+}
+
+function tellOps_(body) {
+  var props = PropertiesService.getScriptProperties();
+  var url = props.getProperty("OPS_URL"), token = props.getProperty("OPS_TOKEN");
+  if (!url || !token) return false;
+  body.token = token;
+  try {
+    UrlFetchApp.fetch(url + "/api/integrations/warranty/alert", { method: "post", contentType: "application/json", payload: JSON.stringify(body), muteHttpExceptions: true });
+    return true;
+  } catch (err) {
+    console.warn("Could not tell Hesyra Ops: " + err);
+    return false;
+  }
+}
+
+function watchBait_(action, data, registered) {
+  var ids = String(PropertiesService.getScriptProperties().getProperty("HONEY_IDS") || "");
+  if (!ids) return;
+  var id = cleanId((data && (data.id || data.caseId || data.crownId)) || "");
+  if (!id || ("," + ids + ",").indexOf("," + id + ",") < 0) return;
+  var cache = CacheService.getScriptCache();
+  var key = "baitTold_" + action + "_" + id + (registered ? "_r" : "");
+  if (cache.get(key)) return;
+  cache.put(key, "1", 600);
+  tellOps_({ id: id, action: action, registered: !!registered });
+}
+
+function noteTrap_(action) {
+  var cache = CacheService.getScriptCache();
+  var n = Number(cache.get("trapPending") || 0) + 1;
+  if (cache.get("trapSent")) { cache.put("trapPending", String(n), 3600); return; }
+  if (tellOps_({ kind: "trap", count: n, action: action })) { cache.put("trapSent", "1", 600); cache.remove("trapPending"); }
+  else cache.put("trapPending", String(n), 3600);
 }
 
 // Run once from the editor after setting TURNSTILE_SECRET: asks Google for the "connect to an external service"

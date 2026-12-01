@@ -30,7 +30,7 @@ test('ping reports version and nothing about the registry', () => {
   const gas = setup();
   const res = gas.get({ action: 'ping' });
   assert.equal(res.success, true);
-  assert.equal(res.version, '2.1.0');
+  assert.equal(res.version, '2.2.0');
   assert.equal(res.totalCases, undefined);
 });
 
@@ -430,6 +430,49 @@ test('the page could not run the check: setup reasons let the patient through (3
   let through = 1;
   for (let i = 0; i < 35; i++) if (gas.post({ action: 'verify_login', id: 'ZIR-4510', phone: '+91 98220 11111', botError: 'load' }).code !== 'BOT_CHECK') through++;
   assert.equal(through, 30, 'at most 30 an hour');
+});
+
+// ---------------------------------------------------------------- honeypots (v2.12.0)
+const OPS = 'https://ops.example';
+const marked = () => { const gas = setup(); assert.equal(gas.post({ action: 'set_marks', token: 'test-ops-token-123', ids: ['ZIR-4510'], opsUrl: OPS + '/' }).success, true); return gas; };
+const told = (gas) => gas.fetches.filter(f => f.url === OPS + '/api/integrations/warranty/alert').map(f => JSON.parse(f.options.payload));
+
+test('only Hesyra Ops (its token) can say which cards are bait; they are kept off the sheet', () => {
+  const gas = setup();
+  assert.equal(gas.post({ action: 'set_marks', token: 'wrong', ids: ['ZIR-4510'], opsUrl: OPS }).code, 'UNAUTHORIZED');
+  assert.equal(gas.props.get('HONEY_IDS'), undefined);
+  const before = JSON.stringify(gas.sheet().rows());
+  assert.equal(gas.post({ action: 'set_marks', token: 'test-ops-token-123', ids: ['ZIR-4510', 'not an id'], opsUrl: OPS }).marks, 1);
+  assert.equal(gas.props.get('HONEY_IDS'), 'ZIR-4510');
+  assert.equal(JSON.stringify(gas.sheet().rows()), before, 'nothing written to the sheet');
+});
+
+test('a bait card looked up, registered or checked in: Hesyra Ops is told (once per 10 minutes each); the answer is the usual one', () => {
+  const gas = marked();
+  const res = gas.get({ action: 'lookup', id: 'ZIR-4510' });
+  assert.equal(res.success, true);
+  let t = told(gas);
+  assert.equal(t.length, 1);
+  assert.deepEqual({ id: t[0].id, action: t[0].action, token: t[0].token }, { id: 'ZIR-4510', action: 'lookup', token: 'test-ops-token-123' });
+  gas.get({ action: 'lookup', id: 'ZIR-4510' });
+  assert.equal(told(gas).length, 1, 'not again within 10 minutes');
+  gas.get({ action: 'lookup', id: 'CER-8942' });
+  assert.equal(told(gas).length, 1, 'other cards: nothing');
+  assert.equal(register(gas).success, true);
+  t = told(gas);
+  assert.equal(t.length, 2);
+  assert.equal(t[1].action, 'register');
+  assert.equal(t[1].registered, true);
+});
+
+test('the hidden field filled: refused like the bot check, counted for Hesyra Ops (one report per 10 minutes)', () => {
+  const gas = marked();
+  assert.equal(register(gas, { hx_ref: 'http://spam.example' }).code, 'BOT_CHECK');
+  assert.equal(gas.post({ action: 'verify_login', id: 'CER-8942', phone: '9822012345', hx_ref: 'x' }).code, 'BOT_CHECK');
+  const t = told(gas);
+  assert.equal(t.length, 1);
+  assert.equal(t[0].kind, 'trap');
+  assert.equal(register(gas, { hx_ref: '' }).success, true, 'left empty: as usual');
 });
 
 // ---------------------------------------------------------------- the demo crown (v2.10.0)

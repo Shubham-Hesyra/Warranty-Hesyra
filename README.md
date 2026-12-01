@@ -72,6 +72,10 @@ the page does not remember it, so the next demo starts from the beginning.
    blocked, the site key wrong, this address not on the widget's hostnames), patients are let through (at most 30 an
    hour for page problems; "looks like a bot" is still refused). `ping` reports it as `botCheck`, and Hesyra Ops shows
    it on its System page and emails the admin. The secret key is tested with Cloudflare at most every 6 hours on `ping`.
+7. Honeypots (v2.12.0): nothing to set up here. Hesyra Ops tells the script which cards are bait (`set_marks`, with
+   `OPS_TOKEN`; kept in the script properties, never on the sheet) and where to report; a bait card looked up,
+   registered or checked in is reported to Ops, which emails the admin. The forms have a hidden field bots fill;
+   those are refused like the bot check and counted.
 
 ### 2. Frontend
 Put the Web App URL in `config.js` (`apiUrl`) and, for the bot check, the Turnstile **site** key in `turnstileSiteKey`.
