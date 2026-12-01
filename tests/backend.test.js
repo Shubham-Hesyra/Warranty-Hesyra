@@ -30,7 +30,7 @@ test('ping reports version and nothing about the registry', () => {
   const gas = setup();
   const res = gas.get({ action: 'ping' });
   assert.equal(res.success, true);
-  assert.equal(res.version, '2.0.0');
+  assert.equal(res.version, '2.1.0');
   assert.equal(res.totalCases, undefined);
 });
 
@@ -387,6 +387,49 @@ test('if Cloudflare cannot be reached, the patient is let through (logged)', () 
   assert.equal(register(gas, { botToken: 't' }).success, true);
   gas.net.answer = () => ({ code: 503, body: '' });
   assert.notEqual(gas.post({ action: 'verify_login', id: 'ZIR-4510', phone: '+91 98220 11111', botToken: 't' }).code, 'BOT_CHECK');
+});
+
+// ---------------------------------------------------------------- the safeguard (v2.11.0)
+test('a wrong secret key never stops a patient, and ping reports it', () => {
+  const gas = setup();
+  gas.props.set('TURNSTILE_SECRET', 'wrong');
+  gas.net.answer = () => ({ code: 200, body: '{"success":false,"error-codes":["invalid-input-secret"]}' });
+  assert.equal(register(gas, { botToken: 't' }).success, true, 'let through');
+  let ping = gas.post({ action: 'ping' });
+  assert.equal(ping.botCheck.on, true);
+  assert.equal(ping.botCheck.problem, 'key');
+  assert.deepEqual([...ping.botCheck.codes], ['invalid-input-secret']);
+  // Put right: a good token clears it
+  gas.net.answer = () => ({ code: 200, body: '{"success":true}' });
+  assert.notEqual(gas.post({ action: 'verify_login', id: 'ZIR-4510', phone: '+91 98220 11111', botToken: 'good' }).code, 'BOT_CHECK');
+  ping = gas.post({ action: 'ping' });
+  assert.equal(ping.botCheck.problem, undefined);
+});
+
+test('ping tests the secret key with Cloudflare, at most every 6 hours', () => {
+  const gas = setup();
+  gas.props.set('TURNSTILE_SECRET', 'wrong');
+  gas.net.answer = () => ({ code: 200, body: '{"success":false,"error-codes":["invalid-input-secret"]}' });
+  assert.equal(gas.post({ action: 'ping' }).botCheck.problem, 'key');
+  assert.equal(gas.fetches.length, 1);
+  assert.equal(gas.fetches[0].options.payload.response, 'hesyra-key-test');
+  gas.post({ action: 'ping' });
+  assert.equal(gas.fetches.length, 1, 'not tested again within 6 hours');
+});
+
+test('the page could not run the check: setup reasons let the patient through (30 an hour); bot answers do not', () => {
+  const gas = setup();
+  gas.props.set('TURNSTILE_SECRET', 'secret-x');
+  assert.equal(register(gas, { botError: '300010' }).code, 'BOT_CHECK', 'a failed challenge is still refused');
+  assert.equal(register(gas, { botError: 'timeout' }).code, 'BOT_CHECK');
+  assert.equal(register(gas, { botError: '110200' }).success, true, 'this address not on the widget: let through');
+  const ping = gas.post({ action: 'ping' });
+  assert.equal(ping.botCheck.problem, 'page');
+  assert.equal(ping.botCheck.code, '110200');
+  assert.equal(ping.botCheck.setup, true);
+  let through = 1;
+  for (let i = 0; i < 35; i++) if (gas.post({ action: 'verify_login', id: 'ZIR-4510', phone: '+91 98220 11111', botError: 'load' }).code !== 'BOT_CHECK') through++;
+  assert.equal(through, 30, 'at most 30 an hour');
 });
 
 // ---------------------------------------------------------------- the demo crown (v2.10.0)

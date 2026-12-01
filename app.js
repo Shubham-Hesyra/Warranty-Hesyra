@@ -230,10 +230,11 @@
 
   // Bot check (Cloudflare Turnstile, v2.9.0): only when config.js has a site key. Each submit asks for a fresh token;
   // most people never see anything, a few get one tap. Without a key, or if Turnstile cannot load, the token is empty
-  // and the backend decides (it only insists once its secret is set).
+  // and the backend decides (it only insists once its secret is set). v2.11.0: why it is empty ('load', or Turnstile's
+  // error code) goes along as botError, so a check set up wrong never stops a patient (the backend decides which count).
   const botCheck = (() => {
     const key = String(CFG.turnstileSiteKey || '').trim();
-    if (!key) return { token: async () => '' };
+    if (!key) return { token: async () => '', error: () => '' };
     const ready = new Promise((resolve) => {
       window.onHesyraTurnstile = () => resolve(true);
       const s = document.createElement('script');
@@ -244,9 +245,12 @@
       setTimeout(() => resolve(false), 15000);
     });
     const widgets = {};
+    const errors = {};
     return {
+      error: (where) => errors[where] || '',
       token: (where) => ready.then((ok) => new Promise((resolve) => {
-        if (!ok || !window.turnstile) return resolve('');
+        errors[where] = '';
+        if (!ok || !window.turnstile) { errors[where] = 'load'; return resolve(''); }
         const box = document.getElementById(`bot-check-${where}`);
         if (!box) return resolve('');
         let done = false;
@@ -255,10 +259,10 @@
           if (widgets[where] !== undefined) window.turnstile.remove(widgets[where]);
           widgets[where] = window.turnstile.render(box, {
             sitekey: key, action: where, execution: 'execute', appearance: 'interaction-only', theme: 'light',
-            callback: finish, 'error-callback': () => finish(''), 'expired-callback': () => finish(''), 'timeout-callback': () => finish('')
+            callback: finish, 'error-callback': (code) => { errors[where] = String(code || 'error'); finish(''); return true; }, 'expired-callback': () => finish(''), 'timeout-callback': () => finish('')
           });
           window.turnstile.execute(box);
-        } catch (e) { finish(''); }
+        } catch (e) { errors[where] = 'load'; finish(''); }
         setTimeout(() => finish(''), 90000);
       }))
     };
@@ -266,8 +270,8 @@
 
   const api = {
     lookup: (id) => callApi('GET', { action: 'lookup', id }),
-    register: async (payload) => callApi('POST', Object.assign({ action: 'register', botToken: await botCheck.token('register') }, payload)),
-    verifyLogin: async (id, phone) => callApi('POST', { action: 'verify_login', id, phone, botToken: await botCheck.token('login') })
+    register: async (payload) => callApi('POST', Object.assign({ action: 'register', botToken: await botCheck.token('register'), botError: botCheck.error('register') }, payload)),
+    verifyLogin: async (id, phone) => callApi('POST', { action: 'verify_login', id, phone, botToken: await botCheck.token('login'), botError: botCheck.error('login') })
   };
 
   async function fetchJson(url, ms) {

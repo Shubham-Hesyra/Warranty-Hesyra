@@ -41,7 +41,7 @@
  * ============================================================================
  */
 
-var API_VERSION = "2.0.0";
+var API_VERSION = "2.1.0";
 var SHEET_NAME = "WarrantyMaster";
 var NUM_COLS = 24;
 var CONSENT_LABEL = "AGREED - v1.0 [T&C + Privacy Policy]";
@@ -118,7 +118,7 @@ function doPost(e) {
 function route(action, data) {
   try {
     if (action === "ping") {
-      return jsonResponse({ success: true, status: "active", version: API_VERSION });
+      return jsonResponse({ success: true, status: "active", version: API_VERSION, botCheck: botCheckStatus() });
     }
     if (action === "lookup") return jsonResponse(handleLookup(data));
     if ((action === "register" || action === "verify_login") && !passesBotCheck(data)) {
@@ -201,23 +201,100 @@ function handleLookup(data) {
 // once the TURNSTILE_SECRET script property is set (Project Settings > Script properties); without it, no check.
 // A token Cloudflare rejects is refused. If Cloudflare cannot be reached, the patient is let through (logged): the
 // phone check and its attempt limit still apply, and an outage elsewhere must not stop a registration.
+//
+// Safeguard (v2.11.0): a check set up wrong never stops patients, and does not go unnoticed.
+//  - Cloudflare says the secret key is wrong ("invalid-input-secret"): the patient is let through and it is noted.
+//    The key is also tested when Hesyra Ops asks "ping" (at most every 6 hours).
+//  - The page could not run the check (botError: Cloudflare's script blocked, the site key wrong, this address not on
+//    the widget's list): let through and noted, at most 30 an hour in all. "Looks like a bot" is still refused.
+//  - "ping" reports it (botCheck), and Hesyra Ops shows it on its System page and emails the admin.
+// The notes are kept in the script cache (no new permissions needed).
 // ----------------------------------------------------------------------------
 var TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+var BOT_KEY_CODES = ["missing-input-secret", "invalid-input-secret"];
+var BOT_PAGE_CODES = { "load": 1, "110100": 1, "110110": 1, "110200": 1, "110500": 1, "110510": 1, "200500": 1, "400020": 1, "400070": 1 };
+var BOT_SETUP_CODES = ["110100", "110110", "110200", "400020", "400070"];
+var BOT_LET_THROUGH_PER_HOUR = 30;
+var BOT_NOTE_SECONDS = 6 * 3600; // the longest the script cache keeps anything
+
+function botKeyWrong_(codes) {
+  for (var i = 0; i < codes.length; i++) if (BOT_KEY_CODES.indexOf(codes[i]) >= 0) return true;
+  return false;
+}
+
+function noteBotProblem_(note) {
+  var cache = CacheService.getScriptCache();
+  var now = new Date().toISOString();
+  var old = null;
+  try { old = JSON.parse(cache.get("botProblem") || "null"); } catch (e) {}
+  var same = old && old.problem === note.problem && old.code === note.code;
+  note.since = same ? old.since : now;
+  note.count = (same ? old.count || 0 : 0) + 1;
+  note.at = now;
+  cache.put("botProblem", JSON.stringify(note), BOT_NOTE_SECONDS);
+}
+
+function clearBotKeyProblem_() {
+  var cache = CacheService.getScriptCache();
+  var old = null;
+  try { old = JSON.parse(cache.get("botProblem") || "null"); } catch (e) {}
+  if (old && old.problem === "key") cache.remove("botProblem");
+}
 
 function passesBotCheck(data) {
   var secret = PropertiesService.getScriptProperties().getProperty("TURNSTILE_SECRET");
   if (!secret) return true;
   var token = String((data && data.botToken) || "").slice(0, 2048);
-  if (!token) return false;
+  if (!token) {
+    var code = String((data && data.botError) || "").slice(0, 20);
+    if (!BOT_PAGE_CODES[code]) return false;
+    var cache = CacheService.getScriptCache();
+    var n = Number(cache.get("botLetThrough") || 0);
+    if (n >= BOT_LET_THROUGH_PER_HOUR) return false;
+    cache.put("botLetThrough", String(n + 1), 3600);
+    noteBotProblem_({ problem: "page", code: code, setup: BOT_SETUP_CODES.indexOf(code) >= 0 });
+    console.warn("Bot check could not run on the page (" + code + "): let through");
+    return true;
+  }
   try {
     var res = UrlFetchApp.fetch(TURNSTILE_VERIFY_URL, { method: "post", payload: { secret: secret, response: token }, muteHttpExceptions: true });
     if (res.getResponseCode() >= 500) { console.warn("Turnstile unreachable (" + res.getResponseCode() + "): let through"); return true; }
     var out = JSON.parse(res.getContentText() || "{}");
-    return out.success === true;
+    if (out.success === true) { clearBotKeyProblem_(); return true; }
+    var codes = out["error-codes"] || [];
+    if (botKeyWrong_(codes)) {
+      noteBotProblem_({ problem: "key", codes: codes });
+      console.error("Cloudflare says TURNSTILE_SECRET is wrong (" + codes.join(", ") + "): let through");
+      return true;
+    }
+    return false;
   } catch (err) {
     console.warn("Turnstile unreachable: let through. " + err);
     return true;
   }
+}
+
+// For "ping" (Hesyra Ops' System page): the check's state; the secret key is tested at most every 6 hours
+function botCheckStatus() {
+  var secret = PropertiesService.getScriptProperties().getProperty("TURNSTILE_SECRET");
+  if (!secret) return { on: false };
+  var cache = CacheService.getScriptCache();
+  if (!cache.get("botKeyTested")) {
+    try {
+      var res = UrlFetchApp.fetch(TURNSTILE_VERIFY_URL, { method: "post", payload: { secret: secret, response: "hesyra-key-test" }, muteHttpExceptions: true });
+      if (res.getResponseCode() < 500) {
+        var codes = (JSON.parse(res.getContentText() || "{}")["error-codes"]) || [];
+        if (botKeyWrong_(codes)) noteBotProblem_({ problem: "key", codes: codes });
+        else clearBotKeyProblem_();
+        cache.put("botKeyTested", "1", BOT_NOTE_SECONDS);
+      }
+    } catch (err) {}
+  }
+  var note = null;
+  try { note = JSON.parse(cache.get("botProblem") || "null"); } catch (e) {}
+  var out = { on: true };
+  if (note) for (var k in note) out[k] = note[k];
+  return out;
 }
 
 // Run once from the editor after setting TURNSTILE_SECRET: asks Google for the "connect to an external service"

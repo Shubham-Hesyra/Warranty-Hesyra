@@ -537,6 +537,37 @@ test('without a site key, nothing is loaded from Cloudflare and no token is sent
   expect(reg.botToken).toBe('');
 });
 
+// v2.11.0: when the check cannot run, the page says why, so a check set up wrong never stops a patient
+test('if Cloudflare\'s check cannot load, registering sends why (botError "load")', async ({ page, request }) => {
+  await page.route('**/config.js', (r) => r.fulfill({ contentType: 'application/javascript',
+    body: "window.HESYRA_CONFIG = Object.freeze({ apiUrl: '/exec', requestTimeoutMs: 4000, geoLookup: true, sessionMinutes: 30, turnstileSiteKey: '1x00000000000000000000AA' });" }));
+  await page.route('https://challenges.cloudflare.com/**', (r) => r.abort());
+  await page.goto('/?id=ZIR-4510');
+  await expect(page.locator('#step2-section')).toBeVisible();
+  await registerAs(page);
+  await expect(page.locator('#card-view-section')).toBeVisible();
+  const reg = (await apiLog(request)).filter((r) => r.method === 'POST').map((r) => JSON.parse(r.body)).find((b) => b.action === 'register');
+  expect(reg.botToken).toBe('');
+  expect(reg.botError).toBe('load');
+});
+
+test('a Turnstile error code goes along as botError', async ({ page, request }) => {
+  const FAKE = `window.turnstile = { n: 0, opts: {},
+    render(box, o) { const id = 'w' + (++this.n); this.opts[id] = o; box.dataset.widget = id; return id; },
+    execute(box) { const o = this.opts[box.dataset.widget]; setTimeout(() => o['error-callback']('110200'), 20); },
+    remove() {} };
+    window.onHesyraTurnstile();`;
+  await page.route('**/config.js', (r) => r.fulfill({ contentType: 'application/javascript',
+    body: "window.HESYRA_CONFIG = Object.freeze({ apiUrl: '/exec', requestTimeoutMs: 4000, geoLookup: true, sessionMinutes: 30, turnstileSiteKey: '1x00000000000000000000AA' });" }));
+  await page.route('https://challenges.cloudflare.com/**', (r) => r.fulfill({ contentType: 'application/javascript', body: FAKE }));
+  await page.goto('/?id=ZIR-4510');
+  await expect(page.locator('#step2-section')).toBeVisible();
+  await registerAs(page);
+  await expect(page.locator('#card-view-section')).toBeVisible();
+  const reg = (await apiLog(request)).filter((r) => r.method === 'POST').map((r) => JSON.parse(r.body)).find((b) => b.action === 'register');
+  expect(reg.botError).toBe('110200');
+});
+
 // --------------------------------------------------------------- the demo crown (v2.10.0)
 test('the demo crown registers like a new one and is forgotten afterwards', async ({ page }) => {
   await page.goto('/');
