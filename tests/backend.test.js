@@ -30,14 +30,15 @@ test('ping reports version and nothing about the registry', () => {
   const gas = setup();
   const res = gas.get({ action: 'ping' });
   assert.equal(res.success, true);
-  assert.equal(res.version, '2.2.0');
+  assert.equal(res.version, '2.3.0');
   assert.equal(res.totalCases, undefined);
 });
 
 test('web setup is refused; unknown actions and bad JSON fail cleanly', () => {
   const gas = setup();
-  assert.equal(gas.get({ action: 'setup' }).code, 'UNAUTHORIZED');
-  assert.equal(gas.get({ action: 'drop_tables' }).code, 'UNKNOWN_ACTION');
+  assert.equal(gas.get({ action: 'setup' }).code, 'INVALID_INPUT', 'a link (GET) can only ping or look up');
+  assert.equal(gas.post({ action: 'setup' }).code, 'UNAUTHORIZED');
+  assert.equal(gas.post({ action: 'drop_tables' }).code, 'UNKNOWN_ACTION');
   assert.equal(gas.post('{not json').code, 'INVALID_INPUT');
 });
 
@@ -91,7 +92,7 @@ test('missing ops data stays empty — no invented dentist, clinic or shade', ()
   assert.equal(crown.clinic, '');
   assert.equal(crown.shade, '');
   assert.equal(crown.tooth, '');
-  assert.equal(crown.caseRef, '');
+  assert.equal(crown.caseRef, undefined, 'no job reference before registering (v2.3.0)');
   assert.equal(crown.product, '');
   assert.equal(crown.warrantyYears, 5);
   assert.equal(crown.expiryDate, plusYears(RECENT, 5));
@@ -174,11 +175,16 @@ test('registration returns BUSY instead of racing when the lock is held', () => 
   assert.equal(register(gas).success, true);
 });
 
-test('legacy GET registration still works for old clients', () => {
+test('a link (GET) can not register, check in, or send what Hesyra Ops sends (v2.3.0)', () => {
   const gas = setup();
-  const res = gas.get({ action: 'register', id: 'EMX-1001', patientName: 'Old Client', phone: '9876543210', consentAgreed: 'true', city: 'Delhi' });
-  assert.equal(res.success, true);
-  assert.equal(gas.row('EMX-1001')[18], 'Delhi');
+  const before = JSON.stringify(gas.sheet().rows());
+  assert.equal(gas.get({ action: 'register', id: 'EMX-1001', patientName: 'Old Client', phone: '9876543210', consentAgreed: 'true', city: 'Delhi' }).code, 'INVALID_INPUT');
+  assert.equal(gas.get({ action: 'verify_login', id: 'CER-8942', phone: '9822012345' }).code, 'INVALID_INPUT');
+  assert.equal(gas.get({ action: 'ops_update', token: 'test-ops-token-123', id: 'ZIR-4510', dispatchStatus: 'Delivered' }).code, 'INVALID_INPUT');
+  assert.equal(gas.get({ action: 'set_marks', token: 'test-ops-token-123', ids: 'ZIR-4510', opsUrl: 'https://x.example' }).code, 'INVALID_INPUT');
+  assert.equal(JSON.stringify(gas.sheet().rows()), before, 'nothing changed');
+  assert.equal(gas.get({ action: 'ping' }).success, true);
+  assert.equal(gas.get({ action: 'lookup', id: 'ZIR-4510' }).success, true);
 });
 
 // ---------------------------------------------------------------- verify_login
@@ -233,7 +239,7 @@ test('ops_update fails closed without a configured token', () => {
   assert.equal(gas.post({ action: 'ops_update', token: '', id: 'ZIR-4510', dispatchStatus: 'Delivered' }).code, 'UNAUTHORIZED');
   gas.props.set('OPS_TOKEN', 'x'.repeat(32));
   assert.equal(gas.post({ action: 'ops_update', token: 'wrong', id: 'ZIR-4510' }).code, 'UNAUTHORIZED');
-  assert.equal(gas.get({ action: 'ops_update', id: 'ZIR-4510' }).code, 'UNAUTHORIZED');
+  assert.equal(gas.post({ action: 'ops_update', id: 'ZIR-4510' }).code, 'UNAUTHORIZED');
   assert.equal(gas.row('ZIR-4510')[1], 'Dispatched');
 });
 
@@ -373,10 +379,15 @@ test('with TURNSTILE_SECRET, registering and checking in need a token Cloudflare
   assert.equal(gas.row('ZIR-4510')[0], 'ZIR-4510');
 });
 
-test('lookup and the lab\'s ops_update never need a bot check', () => {
+test('a lookup needs the bot check (v2.3.0) unless Hesyra Ops asks with its token; ops_update never does', () => {
   const gas = setup();
   gas.props.set('TURNSTILE_SECRET', 'secret-x');
-  assert.equal(gas.get({ action: 'lookup', id: 'ZIR-4510' }).success, true);
+  assert.equal(gas.post({ action: 'lookup', id: 'ZIR-4510' }).code, 'BOT_CHECK', 'no token: refused (card numbers can not be walked)');
+  assert.equal(gas.get({ action: 'lookup', id: 'ZIR-4510' }).code, 'BOT_CHECK', '...by a link either');
+  assert.equal(gas.post({ action: 'lookup', id: 'ZIR-4510', token: 'wrong' }).code, 'BOT_CHECK');
+  assert.equal(gas.post({ action: 'lookup', id: 'ZIR-4510', token: 'test-ops-token-123' }).success, true, 'Hesyra Ops with its token');
+  gas.net.answer = () => ({ code: 200, body: '{"success":true}' });
+  assert.equal(gas.post({ action: 'lookup', id: 'ZIR-4510', botToken: 'tok-person' }).success, true, 'a person (Cloudflare says yes)');
   assert.notEqual(gas.post({ action: 'ops_update', token: 'test-ops-token-123', id: 'ZIR-4510', dispatchStatus: 'Dispatched' }).code, 'BOT_CHECK');
 });
 
@@ -417,7 +428,7 @@ test('ping tests the secret key with Cloudflare, at most every 6 hours', () => {
   assert.equal(gas.fetches.length, 1, 'not tested again within 6 hours');
 });
 
-test('the page could not run the check: setup reasons let the patient through (30 an hour); bot answers do not', () => {
+test('the page could not run the check: setup reasons let the patient through (10 an hour, v2.3.0); bot answers do not', () => {
   const gas = setup();
   gas.props.set('TURNSTILE_SECRET', 'secret-x');
   assert.equal(register(gas, { botError: '300010' }).code, 'BOT_CHECK', 'a failed challenge is still refused');
@@ -429,7 +440,17 @@ test('the page could not run the check: setup reasons let the patient through (3
   assert.equal(ping.botCheck.setup, true);
   let through = 1;
   for (let i = 0; i < 35; i++) if (gas.post({ action: 'verify_login', id: 'ZIR-4510', phone: '+91 98220 11111', botError: 'load' }).code !== 'BOT_CHECK') through++;
-  assert.equal(through, 30, 'at most 30 an hour');
+  assert.equal(through, 10, 'at most 10 an hour');
+});
+
+test('check-ins let through that way never lock a card; one that says so itself is not believed (v2.3.0)', () => {
+  const gas = setup();
+  gas.props.set('TURNSTILE_SECRET', 'secret-x');
+  for (let i = 0; i < 8; i++) gas.post({ action: 'verify_login', id: 'CER-8942', phone: '9000000000', botError: 'load' });
+  gas.net.answer = () => ({ code: 200, body: '{"success":true}' });
+  assert.equal(gas.post({ action: 'verify_login', id: 'CER-8942', phone: '+91-98220 12345', botToken: 'tok' }).success, true, 'the patient still checks in');
+  for (let i = 0; i < 5; i++) gas.post({ action: 'verify_login', id: 'CER-8942', phone: '9000000000', botToken: 'tok', _letThrough: true });
+  assert.equal(gas.post({ action: 'verify_login', id: 'CER-8942', phone: '+91-98220 12345', botToken: 'tok' }).code, 'LOCKED', 'a request claiming _letThrough still counts');
 });
 
 // ---------------------------------------------------------------- honeypots (v2.12.0)

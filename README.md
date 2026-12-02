@@ -70,12 +70,16 @@ the page does not remember it, so the next demo starts from the beginning.
    new version as in step 4. Without the property there is no bot check.
    Safeguard (v2.11.0): if Cloudflare says the secret key is wrong, or the page cannot run the check (its script
    blocked, the site key wrong, this address not on the widget's hostnames), patients are let through (at most 30 an
-   hour for page problems; "looks like a bot" is still refused). `ping` reports it as `botCheck`, and Hesyra Ops shows
+   hour for page problems, 10 from script 2.3.0; "looks like a bot" is still refused). `ping` reports it as `botCheck`, and Hesyra Ops shows
    it on its System page and emails the admin. The secret key is tested with Cloudflare at most every 6 hours on `ping`.
 7. Honeypots (v2.12.0): nothing to set up here. Hesyra Ops tells the script which cards are bait (`set_marks`, with
    `OPS_TOKEN`; kept in the script properties, never on the sheet) and where to report; a bait card looked up,
    registered or checked in is reported to Ops, which emails the admin. The forms have a hidden field bots fill;
    those are refused like the bot check and counted.
+8. Hardening (v2.13.0, script API 2.3.0): a lookup needs the bot check too (Hesyra Ops sends its `OPS_TOKEN`
+   instead), so card numbers can't be walked by a script; a plain link (GET) can only `ping` or `lookup`; a
+   check-in let through because the page could not run the check never counts towards a card's lock; before a
+   card is registered, a lookup no longer shows the lab's job reference. Paste the script after the site is live.
 
 ### 2. Frontend
 Put the Web App URL in `config.js` (`apiUrl`) and, for the bot check, the Turnstile **site** key in `turnstileSiteKey`.

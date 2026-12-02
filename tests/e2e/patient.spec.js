@@ -17,6 +17,9 @@ test.beforeEach(async ({ page, request }) => {
 async function row(request, id) {
   return (await (await request.get(`/__test/row?id=${id}`)).json()).row;
 }
+// v2.13.0: lookups are POSTed (with the bot check), so the action is in the body
+const isLookup = (req) => { try { return new URL(req.url()).searchParams.get('action') === 'lookup' || JSON.parse(req.postData() || '{}').action === 'lookup'; } catch (e) { return false; } };
+const actionOf = (l) => l.params.action || (() => { try { return JSON.parse(l.body || '{}').action; } catch (e) { return ''; } })();
 async function apiLog(request) {
   return (await (await request.get('/__test/log')).json()).requests;
 }
@@ -45,19 +48,32 @@ test('?view=card cannot open a card without signing in', async ({ page }) => {
   await expect(page.locator('#form-view-section')).toBeVisible();
 });
 
-test('device remembers card in localStorage and opens it directly on next visit', async ({ page }) => {
+test('the tab remembers the card (v2.13.0: that tab only, for 30 minutes; never the next visitor on a shared tablet)', async ({ page, context }) => {
   await page.goto('/?id=ZIR-4510');
   await expect(page.locator('#step2-section')).toBeVisible();
   await registerAs(page);
   await expect(page.locator('#card-view-section')).toBeVisible();
-  
-  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('hesyra_warranty_device_card_v1') || '{}'));
+
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('hesyra_warranty_device_card_v1') || '{}'));
   expect(saved.crown?.crownId).toBe('ZIR-4510');
   expect(JSON.stringify(saved)).not.toContain('9822011111');
+  expect(await page.evaluate(() => localStorage.getItem('hesyra_warranty_device_card_v1'))).toBeNull();
 
   await page.goto('/');
   await expect(page.locator('#card-view-section')).toBeVisible();
   await expect(page.locator('#form-view-section')).toBeHidden();
+
+  // A new tab (the next patient on a clinic tablet) starts from the form
+  const p2 = await context.newPage();
+  await p2.route('https://fonts.googleapis.com/**', (r) => r.fulfill({ body: '', contentType: 'text/css' }));
+  await p2.goto('/');
+  await expect(p2.locator('#form-view-section')).toBeVisible();
+  await expect(p2.locator('#card-view-section')).toBeHidden();
+
+  // ...and after 30 minutes this tab does too
+  await page.evaluate(() => { const k = 'hesyra_warranty_device_card_v1'; const s = JSON.parse(sessionStorage.getItem(k)); s.savedAt -= 31 * 60 * 1000; sessionStorage.setItem(k, JSON.stringify(s)); });
+  await page.goto('/');
+  await expect(page.locator('#form-view-section')).toBeVisible();
 });
 
 // --------------------------------------------------------------- crown ID entry
@@ -280,8 +296,9 @@ test('a registered ID switches to Check-In with a masked phone hint', async ({ p
   await expect(page.locator('#login-masked-hint')).toHaveText('Registered ending in 2345');
   await expect(page.locator('#login-crown-id-input')).toHaveValue('CER-8942');
   await expect(page.locator('#login-phone-input')).toBeFocused();
-  const lookup = (await apiLog(request)).find((l) => l.params.action === 'lookup');
+  const lookup = (await apiLog(request)).find((l) => actionOf(l) === 'lookup');
   expect(lookup).toBeTruthy();
+  expect(lookup.method).toBe('POST'); // v2.13.0: POSTed with the bot check
 });
 
 test('lookup response for a registered crown contains no patient data', async ({ page }) => {
@@ -350,8 +367,7 @@ test('re-registering with the same phone just signs the patient in', async ({ pa
   await p2.route('https://fonts.googleapis.com/**', (r) => r.fulfill({ body: '', contentType: 'text/css' }));
   await p2.goto('/');
   await p2.route('**/exec**', async (r) => {
-    const u = new URL(r.request().url());
-    if (u.searchParams.get('action') === 'lookup') {
+    if (isLookup(r.request())) {
       return r.fulfill({ json: { success: true, isRegistered: false, crown: { crownId: 'ZIR-4510', product: 'Zirconia Crown', dispatchDate: RECENT } } });
     }
     return r.continue();
@@ -367,8 +383,7 @@ test('re-registering with the same phone just signs the patient in', async ({ pa
 test('someone else trying to register a taken crown is sent to check-in', async ({ page, request }) => {
   await page.goto('/');
   await page.route('**/exec**', async (r) => {
-    const u = new URL(r.request().url());
-    if (u.searchParams.get('action') === 'lookup') {
+    if (isLookup(r.request())) {
       return r.fulfill({ json: { success: true, isRegistered: false, crown: { crownId: 'CER-8942', product: 'Ceramic Crown', dispatchDate: RECENT } } });
     }
     return r.continue();

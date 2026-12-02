@@ -41,7 +41,7 @@
  * ============================================================================
  */
 
-var API_VERSION = "2.2.0";
+var API_VERSION = "2.3.0";
 var SHEET_NAME = "WarrantyMaster";
 var NUM_COLS = 24;
 var CONSENT_LABEL = "AGREED - v1.0 [T&C + Privacy Policy]";
@@ -99,9 +99,15 @@ var ERR = {
 // ----------------------------------------------------------------------------
 // 1. ROUTERS
 // ----------------------------------------------------------------------------
+// v2.3.0: a plain link (GET) can only ping or look a card up. Registering, checking in and everything Hesyra Ops
+// sends must be POSTed: a link (or an <img> on another site) can't change anything, and no token or phone number
+// ends up in an address, a browser history or a log.
+var GET_ACTIONS = ["ping", "lookup"];
 function doGet(e) {
   var params = (e && e.parameter) ? e.parameter : {};
-  return route((params.action || "ping").toString().toLowerCase(), params);
+  var action = (params.action || "ping").toString().toLowerCase();
+  if (GET_ACTIONS.indexOf(action) < 0) return jsonResponse(fail(ERR.INVALID_INPUT, "Send this as a POST request."));
+  return route(action, params);
 }
 
 function doPost(e) {
@@ -117,10 +123,19 @@ function doPost(e) {
 
 function route(action, data) {
   try {
+    // Set only by passesBotCheck, never by the visitor (it decides whether a wrong phone counts towards the lock)
+    if (data) delete data._letThrough;
     if (action === "ping") {
       return jsonResponse({ success: true, status: "active", version: API_VERSION, botCheck: botCheckStatus() });
     }
-    if (action === "lookup") { watchBait_("lookup", data, false); return jsonResponse(handleLookup(data)); }
+    // v2.3.0: a lookup needs the bot check too (or Hesyra Ops' token), so card numbers can't be walked by a script
+    if (action === "lookup") {
+      if (!opsTokenOk_(data) && !passesBotCheck(data)) {
+        return jsonResponse(fail(ERR.BOT_CHECK, "We could not confirm this is a person, not a bot. Please try again."));
+      }
+      watchBait_("lookup", data, false);
+      return jsonResponse(handleLookup(data));
+    }
     // The hidden field people leave empty and bots fill (v2.12.0): refused like the bot check, counted for Hesyra Ops
     if ((action === "register" || action === "verify_login") && String((data && data.hx_ref) || "").trim()) {
       noteTrap_(action);
@@ -199,7 +214,10 @@ function handleLookup(data) {
     };
   }
 
-  return { success: true, isRegistered: false, crown: publicCrown(crown) };
+  // Before registering, no job reference (the lab's own; shown once the card is registered)
+  var shown = publicCrown(crown);
+  delete shown.caseRef;
+  return { success: true, isRegistered: false, crown: shown };
 }
 
 // ----------------------------------------------------------------------------
@@ -220,7 +238,10 @@ var TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/sitev
 var BOT_KEY_CODES = ["missing-input-secret", "invalid-input-secret"];
 var BOT_PAGE_CODES = { "load": 1, "110100": 1, "110110": 1, "110200": 1, "110500": 1, "110510": 1, "200500": 1, "400020": 1, "400070": 1 };
 var BOT_SETUP_CODES = ["110100", "110110", "110200", "400020", "400070"];
-var BOT_LET_THROUGH_PER_HOUR = 30;
+// v2.3.0: 10 (was 30). The page's report that the check could not run can't be proved (and this script can't see
+// the visitor's address), so such passes are few, and a check-in let through this way never counts towards a card's
+// lock (a script can't lock a patient out with them).
+var BOT_LET_THROUGH_PER_HOUR = 10;
 var BOT_NOTE_SECONDS = 6 * 3600; // the longest the script cache keeps anything
 
 function botKeyWrong_(codes) {
@@ -258,6 +279,7 @@ function passesBotCheck(data) {
     var n = Number(cache.get("botLetThrough") || 0);
     if (n >= BOT_LET_THROUGH_PER_HOUR) return false;
     cache.put("botLetThrough", String(n + 1), 3600);
+    if (data) data._letThrough = true;
     noteBotProblem_({ problem: "page", code: code, setup: BOT_SETUP_CODES.indexOf(code) >= 0 });
     console.warn("Bot check could not run on the page (" + code + "): let through");
     return true;
@@ -308,6 +330,11 @@ function botCheckStatus() {
 // kept in the script properties, never on the sheet. A bait card looked up, registered or checked in means a copy of
 // the data is out: Hesyra Ops is told at once (it emails the admin). The answer to the visitor stays the usual one.
 // ----------------------------------------------------------------------------
+function opsTokenOk_(data) {
+  var expected = PropertiesService.getScriptProperties().getProperty("OPS_TOKEN");
+  return !!expected && safeEquals(String((data && data.token) || ""), expected);
+}
+
 function handleSetMarks(payload) {
   var expected = PropertiesService.getScriptProperties().getProperty("OPS_TOKEN");
   if (!expected || !safeEquals(String(payload.token || ""), expected)) return fail(ERR.UNAUTHORIZED, "Ops token missing or invalid.");
@@ -455,8 +482,10 @@ function handleVerifyLogin(data) {
   }
 
   if (!phonesMatch(phone, registeredPhone)) {
-    failures += 1;
-    cache.put(failKey, String(failures), LOCKOUT_SECONDS);
+    if (!data._letThrough) {
+      failures += 1;
+      cache.put(failKey, String(failures), LOCKOUT_SECONDS);
+    }
     var left = MAX_FAILED_LOGINS - failures;
     return {
       success: false,

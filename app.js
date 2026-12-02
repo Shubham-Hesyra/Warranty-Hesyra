@@ -271,7 +271,8 @@
   // v2.12.0: the hidden field people leave empty and bots fill (the backend refuses those)
   const trapValue = (where) => { const el = document.getElementById(`hx-ref-${where}`); return el ? el.value : ''; };
   const api = {
-    lookup: (id) => callApi('GET', { action: 'lookup', id }),
+    // v2.13.0: a lookup carries the bot check too (the backend refuses one without it), POSTed
+    lookup: async (id) => callApi('POST', { action: 'lookup', id, botToken: await botCheck.token('lookup'), botError: botCheck.error('lookup') }),
     register: async (payload) => callApi('POST', Object.assign({ action: 'register', botToken: await botCheck.token('register'), botError: botCheck.error('register'), hx_ref: trapValue('register') }, payload)),
     verifyLogin: async (id, phone) => callApi('POST', { action: 'verify_login', id, phone, botToken: await botCheck.token('login'), botError: botCheck.error('login'), hx_ref: trapValue('login') })
   };
@@ -314,21 +315,24 @@
   }
 
   // ==========================================================================
-  // Session (per tab, no phone numbers stored)
+  // Session (per tab, no phone numbers stored). v2.13.0: really per tab (sessionStorage, was localStorage) and for
+  // sessionMinutes (30) at most, so a shared clinic tablet never shows the last patient's card to the next one.
   // ==========================================================================
+  try { localStorage.removeItem(SESSION_KEY); } catch (e) { /* a card kept by an older version */ }
+
   function saveSession(crown) {
     try {
-      localStorage.setItem(SESSION_KEY, JSON.stringify({ crown, savedAt: Date.now() }));
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify({ crown, savedAt: Date.now() }));
     } catch (e) { /* private mode */ }
   }
 
   function loadSession() {
     try {
-      const raw = localStorage.getItem(SESSION_KEY);
+      const raw = sessionStorage.getItem(SESSION_KEY);
       if (!raw) return null;
       const s = JSON.parse(raw);
-      if (!s || !s.crown || !s.crown.crownId) {
-        localStorage.removeItem(SESSION_KEY);
+      if (!s || !s.crown || !s.crown.crownId || !(Date.now() - Number(s.savedAt || 0) < SESSION_TTL_MS)) {
+        sessionStorage.removeItem(SESSION_KEY);
         return null;
       }
       return s.crown;
@@ -338,7 +342,7 @@
   }
 
   function clearSession() {
-    try { localStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
   }
 
   // ==========================================================================
